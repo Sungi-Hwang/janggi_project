@@ -7,6 +7,7 @@ import 'privacy_screen.dart';
 import '../providers/monetization_provider.dart';
 import '../providers/settings_provider.dart';
 import '../theme/janggi_skin.dart';
+import 'feedback_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -276,6 +277,8 @@ class SettingsScreen extends StatelessWidget {
                   ),
                 ],
               ),
+              const Divider(height: 1),
+              const FeedbackTile(),
               const Divider(height: 1),
               Padding(
                 padding: const EdgeInsets.all(16),

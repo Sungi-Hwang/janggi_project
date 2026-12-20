@@ -7,7 +7,7 @@ import '../tool/gib_corpus_support.dart';
 
 void main() {
   test('parses KJA data room list HTML for recent posts', () {
-    final fixture = File('dev/test_tmp/koreajanggi_data_room.html');
+    final fixture = File('test/fixtures/gib/list.html');
     expect(fixture.existsSync(), isTrue);
 
     final html = GibParser.decodeBytes(
@@ -17,6 +17,8 @@ void main() {
     final posts = parseKjaPdsListHtml(html);
 
     expect(posts, isNotEmpty);
+    expect(posts.first.title, '봄날 장기 연습전');
+    expect(posts.first.postedDate, '2023-05-15');
     final ids = posts.map((post) => post.id).toSet();
     expect(ids, contains(83));
     expect(ids, contains(78));
@@ -24,7 +26,7 @@ void main() {
   });
 
   test('parses KJA post HTML and extracts GIB attachment metadata', () {
-    final fixture = File('dev/test_tmp/koreajanggi_post_83.html');
+    final fixture = File('test/fixtures/gib/post.html');
     expect(fixture.existsSync(), isTrue);
 
     final html = GibParser.decodeBytes(
@@ -40,6 +42,9 @@ void main() {
     expect(page.title, isNotEmpty);
     expect(page.postedDate, isNotEmpty);
     expect(page.attachments, isNotEmpty);
+    expect(page.title, '봄날 장기 연습전');
+    expect(page.postedDate, '2023-05-15');
+    expect(page.attachments.single.fileName, 'spring.gib');
     final attachment = page.attachments.first;
     expect(attachment.fileName.toLowerCase(), endsWith('.gib'));
     expect(attachment.downloadUrl, contains('board/down.php'));

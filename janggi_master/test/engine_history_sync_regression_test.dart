@@ -13,14 +13,20 @@ import 'package:janggi_master/utils/gib_parser.dart';
 const String _normalizedPath = 'dev/test_tmp/kja_verify/normalized/kja_pds.jsonl';
 
 Map<String, dynamic> _loadGame(String gameId) {
-  final file = File(_normalizedPath);
+  // Keep the original replay when the private corpus is installed.
+  final corpus = File(_normalizedPath);
+  final file = corpus.existsSync() ? corpus : File('test/fixtures/gib/history.jsonl');
+  final id = corpus.existsSync() ? gameId : const {
+    'kja_pds:64#1': 'synthetic:e8e10',
+    'kja_pds:73#1': 'synthetic:f8e9',
+  }[gameId];
   final lines = file.readAsLinesSync();
   for (final line in lines) {
     if (line.trim().isEmpty) {
       continue;
     }
     final decoded = jsonDecode(line) as Map<String, dynamic>;
-    if (decoded['gameId'] == gameId) {
+    if (decoded['gameId'] == id) {
       return decoded;
     }
   }
@@ -83,6 +89,7 @@ void main() {
           .take(40)
           .toList(growable: false);
 
+      expect(rawMoves, hasLength(40));
       final state = await _replayOfficialPrefix(
         initialFen: initialFen,
         rawMoves: rawMoves,
@@ -111,6 +118,7 @@ void main() {
           .take(140)
           .toList(growable: false);
 
+      expect(rawMoves, hasLength(140));
       final state = await _replayOfficialPrefix(
         initialFen: initialFen,
         rawMoves: rawMoves,

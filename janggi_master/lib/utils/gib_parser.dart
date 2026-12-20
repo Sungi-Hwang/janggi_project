@@ -162,6 +162,13 @@ class GibParser {
           );
         }
       }
+    } else if ((Platform.isLinux || Platform.isMacOS) && utf8Decoded == null) {
+      // The desktop corpus tools also run outside Windows. Use the system
+      // converter only for invalid UTF-8, never for normal UTF-8 or mobile.
+      final decoded = _decodeWithIconv(bytes);
+      if (decoded != null && _looksDecoded(decoded)) {
+        return GibDecodedContent(text: decoded, encoding: 'cp949');
+      }
     }
 
     return GibDecodedContent(
@@ -655,6 +662,29 @@ class GibParser {
     if (value.contains('\uFFFD') || value.contains('\u0000')) return false;
     if (looksLikeGib(value) || looksLikePlainTextMoveList(value)) return true;
     return value.contains('[') && value.contains('"');
+  }
+
+  static String? _decodeWithIconv(List<int> bytes) {
+    const iconv = '/usr/bin/iconv';
+    if (!File(iconv).existsSync()) return null;
+    Directory? dir;
+    try {
+      dir = Directory.systemTemp.createTempSync('janggi_gib_decode_');
+      final file = File('${dir.path}/input.bin')..writeAsBytesSync(bytes);
+      final result = Process.runSync(
+        iconv,
+        ['-f', 'CP949', '-t', 'UTF-8', file.absolute.path],
+        stdoutEncoding: utf8,
+        stderrEncoding: null,
+      );
+      return result.exitCode == 0 ? result.stdout as String : null;
+    } on ProcessException {
+      return null;
+    } on FileSystemException {
+      return null;
+    } finally {
+      dir?.deleteSync(recursive: true);
+    }
   }
 
   static String? _decodeWithWindowsCodePage(List<int> bytes, int codePage) {

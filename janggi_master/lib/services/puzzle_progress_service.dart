@@ -1,12 +1,34 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/puzzle_practice.dart';
 import '../models/puzzle_progress.dart';
 
 class PuzzleProgressService {
   static const String _legacySolvedPuzzleIdsKey = 'solved_puzzle_ids';
   static const String _puzzleProgressKey = 'puzzle_progress_v2';
+
+  static const _daysKey = 'puzzle_solved_local_days_v1';
+  static final _changes = ValueNotifier<int>(0);
+  static Listenable get changes => _changes;
+
+  static Set<int> _readDays(SharedPreferences prefs) {
+    final stored = prefs.get(_daysKey);
+    if (stored is! List) return <int>{};
+    return stored
+        .whereType<String>()
+        .map(int.tryParse)
+        .whereType<int>()
+        .toSet();
+  }
+
+  static Future<PuzzlePractice> loadPractice() async {
+    final snapshot = await loadSnapshot();
+    final prefs = await SharedPreferences.getInstance();
+    return PuzzlePractice(snapshot: snapshot, storedDays: _readDays(prefs));
+  }
 
   static Future<PuzzleProgressSnapshot> loadSnapshot() async {
     final prefs = await SharedPreferences.getInstance();
@@ -49,8 +71,18 @@ class PuzzleProgressService {
     final prefs = await SharedPreferences.getInstance();
     final entries = await _loadEntries(prefs);
     final current = entries[puzzleId] ?? PuzzleProgressEntry.empty(puzzleId);
-    entries[puzzleId] = current.recordSolved(completedAt ?? DateTime.now());
+    final at = completedAt ?? DateTime.now();
+    entries[puzzleId] = current.recordSolved(at);
     await _saveEntries(prefs, entries);
+
+    // Keep only dates, never additional puzzle contents or identifiers.
+    final days = _readDays(prefs);
+    if (current.lastSolvedAt != null) {
+      days.add(practiceDay(current.lastSolvedAt!));
+    }
+    days.add(practiceDay(at));
+    await prefs.setStringList(_daysKey, days.map((d) => '$d').toList());
+    _changes.value++;
   }
 
   static Future<void> recordFailedAttempt(

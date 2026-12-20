@@ -5,7 +5,7 @@ import 'package:janggi_master/utils/gib_parser.dart';
 
 void main() {
   test('normalizes KJA GIB metadata and setups from raw bytes', () {
-    final fixture = File('dev/test_tmp/kja_83.bin');
+    final fixture = File('test/fixtures/gib/spring.gib');
     expect(fixture.existsSync(), isTrue);
 
     final bytes = fixture.readAsBytesSync();
@@ -36,6 +36,9 @@ void main() {
     expect(game.setupRed, 'elephantHorseElephantHorse');
     expect(game.moves, isNotEmpty);
     expect(game.moveCount, game.moves.length);
+    expect(game.players, {'blue': '파랑새', 'red': '붉은달'});
+    expect(game.round, '예선 1회전');
+    expect(game.moves, ['7172', '4948', '0191', '1929']);
     expect(game.initialFen, isNotNull);
     expect(game.initialFen, isNotEmpty);
     expect(game.rawMetadata, isNotEmpty);

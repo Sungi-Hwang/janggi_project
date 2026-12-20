@@ -153,3 +153,24 @@ gradle.taskGraph.whenReady { taskGraph ->
         )
     }
 }
+
+// Optional pre-signing guard for tool/android_release.py. Only the public
+// upload certificate fingerprint is passed in. Keep key material in the
+// existing, untracked key.properties and keystore on the release computer.
+gradle.taskGraph.whenReady { graph ->
+    def expected = System.getenv("JANGGI_EXPECTED_UPLOAD_SHA256")
+    if (!expected || !graph.hasTask(":app:bundleRelease")) return
+    def signing = android.signingConfigs.release
+    if (!signing.storeFile?.isFile() || !signing.keyAlias ||
+        !signing.storePassword || !signing.keyPassword) {
+        throw new GradleException("Existing release signing configuration required.")
+    }
+    def store = java.security.KeyStore.getInstance(
+        signing.storeFile, signing.storePassword.toCharArray())
+    def certificate = store.getCertificate(signing.keyAlias)
+    if (!certificate || !store.isKeyEntry(signing.keyAlias) ||
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(certificate.encoded).encodeHex().toString() != expected) {
+        throw new GradleException("Upload certificate mismatch. Build cancelled.")
+    }
+}

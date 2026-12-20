@@ -21,6 +21,7 @@ import 'services/settings_service.dart';
 import 'services/sound_manager.dart';
 import 'theme/janggi_skin.dart';
 import 'widgets/ad_banner_slot.dart';
+import 'widgets/daily_puzzle_card.dart';
 
 const bool kAutoAiTest =
     bool.fromEnvironment('AUTO_AI_TEST', defaultValue: false);
@@ -142,7 +143,9 @@ class MainMenu extends StatelessWidget {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         _buildTitle(context),
-                        const SizedBox(height: 48),
+                        const SizedBox(height: 20),
+                        const DailyPuzzleCard(),
+                        const SizedBox(height: 16),
                         _buildMenuButton(
                           context: context,
                           label: 'AI 대국',
