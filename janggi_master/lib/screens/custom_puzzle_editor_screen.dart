@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -12,6 +13,8 @@ import '../services/custom_puzzle_service.dart';
 import '../services/shared_puzzle_import_service.dart';
 import '../utils/puzzle_share_codec.dart';
 import 'custom_puzzle_record_screen.dart';
+import 'board_capture_screen.dart';
+import '../services/board_capture.dart';
 import '../widgets/janggi_board_widget.dart' show BoardLinesPainter;
 import '../widgets/traditional_piece_widget.dart';
 
@@ -145,6 +148,12 @@ class _CustomPuzzleEditorScreenState extends State<CustomPuzzleEditorScreen> {
                 ],
               ),
               const SizedBox(height: 10),
+              if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+                OutlinedButton.icon(
+                  onPressed: _importCapture,
+                  icon: const Icon(Icons.add_photo_alternate_outlined),
+                  label: const Text('대국 캡처에서 배치 읽기 · 실험'),
+                ),
               _buildFormationSelector(),
               const SizedBox(height: 10),
               _buildPlacementHint(),
@@ -1472,6 +1481,20 @@ class _CustomPuzzleEditorScreenState extends State<CustomPuzzleEditorScreen> {
     if (!mounted) return;
     _showSnack('공유 퍼즐을 가져왔습니다.');
     Navigator.pop(context, true);
+  }
+
+  Future<void> _importCapture() async {
+    final draft = await Navigator.push<CapturedBoard>(
+      context,
+      MaterialPageRoute(builder: (_) => const BoardCaptureScreen()),
+    );
+    if (!mounted || draft == null) return;
+    setState(() {
+      _applyBoardCopy(draft.board);
+      _blueAtBottom = _inferBlueAtBottomFromGenerals() ?? _blueAtBottom;
+      _clearPlacementSelection();
+    });
+    _showSnack('초안을 적용했어요. 진영과 두 궁의 위치를 확인하세요.');
   }
 
   void _applyBoardCopy(Board source) {
