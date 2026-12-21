@@ -106,6 +106,12 @@ flutter analyze
 flutter test
 ```
 
+Linux에서는 공식 규칙의 합법수를 판정하는 네이티브 엔진이 필요합니다. Flutter와 C++17 컴파일러로 다음 명령을 실행하면 저장소의 엔진을 빌드하고 전체 테스트를 실행합니다.
+
+```bash
+bash tool/test_linux.sh
+```
+
 ## 프로젝트 구조
 
 - `lib/`: Flutter 앱 코드

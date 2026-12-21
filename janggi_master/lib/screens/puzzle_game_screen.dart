@@ -10,7 +10,11 @@ import '../models/position.dart';
 import '../models/puzzle_objective.dart';
 import '../providers/settings_provider.dart';
 import '../screens/game_screen.dart' show GameMode;
+import '../services/puzzle_alternatives.dart';
+import '../services/puzzle_explanation.dart';
 import '../services/puzzle_progress_service.dart';
+import '../services/puzzle_recall.dart';
+import '../services/puzzle_refutations.dart';
 import '../services/random_puzzle_service.dart';
 import '../utils/gib_parser.dart';
 import '../utils/gib_puzzle_locator.dart';
@@ -76,24 +80,35 @@ class PuzzleGameScreen extends StatefulWidget {
   const PuzzleGameScreen({
     super.key,
     required this.game,
-  });
+  }) : review = null;
+
+  PuzzleGameScreen.review(PuzzleRecall entry, {super.key})
+      : game = entry.game,
+        review = entry;
 
   final Map<String, dynamic> game;
+  final PuzzleRecall? review;
 
   @override
   State<PuzzleGameScreen> createState() => _PuzzleGameScreenState();
 }
+
+enum _PuzzleAction { retryHere, retry, hint, leave, next, home }
 
 class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
   late final GameState _gameState;
 
   bool _isInitialized = false;
   bool _isAutoPlaying = false;
-  bool _isResolvingWrongMove = false;
-  bool _completionDialogShown = false;
+  bool _showingResult = false;
   bool _attemptResultRecorded = false;
+  bool _cleanReview = true;
+  bool _restoreFailed = false;
+  int get _reviewBoundary => widget.review?.prefix.length ?? 0;
 
-  List<String> _solutionMoves = <String>[];
+  List<String> _primaryMoves = <String>[];
+  List<String>? _alternativeMoves;
+  List<String> get _solutionMoves => _alternativeMoves ?? _primaryMoves;
   int _solutionStartIndex = 0;
   int _solutionIndex = 0;
   int _lastValidatedMoveCount = 0;
@@ -104,7 +119,6 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
   String _objectiveType = PuzzleObjective.mate;
   Map<String, dynamic> _objective = <String, dynamic>{};
   MaterialGainRuntimeResult? _materialGainResult;
-  String? _wrongMoveMessage;
 
   @override
   void initState() {
@@ -131,16 +145,10 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
 
     if (historyLength < _lastValidatedMoveCount) {
       _recomputeProgressFromHistory();
-      _completionDialogShown = false;
-      if (mounted) {
-        setState(() {
-          _wrongMoveMessage = null;
-        });
-      }
       return;
     }
 
-    if (_isResolvingWrongMove || historyLength == _lastValidatedMoveCount) {
+    if (_showingResult || historyLength == _lastValidatedMoveCount) {
       return;
     }
     if (historyLength == 0) {
@@ -161,12 +169,7 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
     );
     switch (terminalStatus) {
       case PuzzleTerminalStatus.solved:
-        if (mounted) {
-          setState(() {
-            _wrongMoveMessage = null;
-          });
-        }
-        _showPuzzleCompleteDialogOnce();
+        _finishAttempt(solved: true);
         return;
       case PuzzleTerminalStatus.failed:
         _handlePuzzleFailure();
@@ -175,32 +178,54 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
         break;
     }
 
-    if (mounted) {
-      setState(() {
-        _wrongMoveMessage = null;
-      });
-    }
-
     if (_gameState.currentPlayer != _playerColor) {
-      if (_playerSolvedMoveCount() >= _playerTotalMoveCount()) {
-        _handlePuzzleFailure();
+      _respondToPlayer();
+    }
+  }
+
+  Future<void> _respondToPlayer() async {
+    if (!_isFollowingSolutionLine &&
+        _playerTotalMoveCount() == 3 &&
+        widget.game['mateIn'] == 3) {
+      final history = List<Move>.of(_gameState.moveHistory);
+      final raw = await PuzzleRefutations.lookup(widget.game, history);
+      if (!mounted ||
+          !_isInitialized ||
+          _showingResult ||
+          _gameState.moveHistory.isEmpty ||
+          !identical(history.last, _gameState.moveHistory.last)) {
         return;
       }
-      _playOpponentMoveIfNeeded();
+      final move = raw == null ? null : _parseSolutionMove(raw.uci);
+      if (move != null && raw != null) {
+        final reply = move.copyWith(isPass: move.from == move.to);
+        if (_gameState.canPlayMove(reply)) {
+          await _finishAttempt(
+              solved: false,
+              verifiedReply: reply,
+              bikjang: raw.bikjang,
+              counterCheck: raw.counterCheck);
+          return;
+        }
+      }
     }
+    if (_playerSolvedMoveCount() >= _playerTotalMoveCount()) {
+      _handlePuzzleFailure();
+      return;
+    }
+    await _playOpponentMoveIfNeeded();
   }
 
   Future<void> _initializePuzzle() async {
     try {
       _isInitialized = false;
       _isAutoPlaying = false;
-      _isResolvingWrongMove = false;
-      _completionDialogShown = false;
+      _showingResult = false;
       _attemptResultRecorded = false;
-      _wrongMoveMessage = null;
       _lastValidatedMoveCount = 0;
       _targetPlayerMoveCount = 0;
       _isFollowingSolutionLine = true;
+      _alternativeMoves = null;
       _materialGainResult = null;
 
       final fen = widget.game['fen'] as String?;
@@ -215,7 +240,7 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
       );
 
       if (fen != null && solution != null && solution.isNotEmpty) {
-        _solutionMoves = List<String>.from(solution);
+        _primaryMoves = List<String>.from(solution);
         _solutionStartIndex = 0;
         _solutionIndex = 0;
         _targetPlayerMoveCount =
@@ -225,6 +250,20 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
         _playerColor = toMove == 'red' ? PieceColor.red : PieceColor.blue;
 
         _gameState.setPositionFromFen(fen, _playerColor);
+        final prefix = widget.review?.prefix;
+        if (prefix != null && prefix.isNotEmpty) {
+          final moves =
+              prefix.map(_parseSolutionMove).whereType<Move>().toList();
+          if (moves.length != prefix.length ||
+              !(await _gameState.restorePuzzlePrefix(moves))) {
+            if (mounted) setState(() => _restoreFailed = true);
+            return;
+          }
+          if (!mounted) return;
+          _alternativeMoves = alternativeMateLine(
+              fen: fen, primary: _primaryMoves, opening: prefix.first);
+          _recomputeProgressFromHistory();
+        }
 
         setState(() {
           _isInitialized = true;
@@ -239,9 +278,10 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
         return;
       }
 
-      _solutionMoves = moves;
+      _primaryMoves = moves;
       _solutionStartIndex =
           await GibPuzzleLocator.findPuzzleStartPosition(moves);
+      if (!mounted) return;
       _solutionIndex = _solutionStartIndex;
       _targetPlayerMoveCount =
           PuzzleObjective.playerMoveCount(normalizedObjective);
@@ -265,12 +305,13 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
       _playOpponentMoveIfNeeded();
     } catch (error) {
       debugPrint('Error initializing puzzle: $error');
+      if (mounted) setState(() => _restoreFailed = true);
     }
   }
 
   Future<void> _playOpponentMoveIfNeeded() async {
     if (!_isInitialized || !mounted) return;
-    if (_isAutoPlaying || _isResolvingWrongMove) return;
+    if (_isAutoPlaying || _showingResult) return;
     if (_gameState.currentPlayer == _playerColor) return;
 
     Move? autoMove = _expectedSolutionMoveForCurrentTurn();
@@ -280,6 +321,11 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
     }
     if (autoMove == null) {
       await _gameState.getHint();
+      if (!mounted ||
+          !_isInitialized ||
+          _gameState.currentPlayer == _playerColor) {
+        return;
+      }
       autoMove = _gameState.hintMove;
       if (_gameState.showHint) {
         _gameState.hideHint();
@@ -328,57 +374,33 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
   }
 
   void _handlePuzzleDataFailure({required String message}) {
-    if (widget.game['feedType'] == 'generated') {
-      if (_isResolvingWrongMove) return;
-      _isResolvingWrongMove = true;
-      _recordAttemptResult(solved: false);
-      if (mounted) {
-        Navigator.pop(context, false);
-      }
-      return;
+    // An unavailable response cannot establish that the player's move failed.
+    _finishAttempt(solved: false, problem: message, dataError: true);
+  }
+
+  void _handlePuzzleFailure({String? message}) {
+    _finishAttempt(solved: false, problem: message);
+  }
+
+  Future<void> _resetPuzzle({bool withHint = false}) async {
+    if (_gameState.isAnimating || _isAutoPlaying) return;
+    setState(() => _isInitialized = false);
+    await _initializePuzzle();
+    if (!mounted || !withHint || !_canPlayerMove()) return;
+    final hint = _expectedSolutionMoveForCurrentTurn();
+    if (hint != null && _gameState.canPlayMove(hint)) {
+      _savePracticePosition(hint: true);
+      _gameState.setManualHint(hint.from, hint.to);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('이 국면에서 첫 수 힌트를 확인할 수 없어요.')),
+      );
     }
-
-    _handlePuzzleFailure(message: message);
-  }
-
-  void _handlePuzzleFailure({
-    String message = '주어진 수 안에 상대의 탈출수를 막지 못했습니다.',
-  }) {
-    if (_isResolvingWrongMove) return;
-    _isResolvingWrongMove = true;
-    _recordAttemptResult(solved: false);
-
-    setState(() {
-      _wrongMoveMessage = message;
-    });
-
-    Future.delayed(const Duration(milliseconds: 1200), () {
-      if (!mounted) return;
-      _isResolvingWrongMove = false;
-      _resetPuzzle();
-    });
-  }
-
-  void _resetPuzzle() {
-    setState(() {
-      _isInitialized = false;
-      _solutionMoves = <String>[];
-      _solutionStartIndex = 0;
-      _solutionIndex = 0;
-      _lastValidatedMoveCount = 0;
-      _targetPlayerMoveCount = 0;
-      _isFollowingSolutionLine = true;
-      _materialGainResult = null;
-      _wrongMoveMessage = null;
-      _completionDialogShown = false;
-      _attemptResultRecorded = false;
-    });
-    _initializePuzzle();
   }
 
   void _undoPuzzleTurn() {
-    if (_isAutoPlaying || _isResolvingWrongMove) return;
-    if (_gameState.moveHistory.isEmpty) return;
+    if (_isAutoPlaying || _showingResult || _gameState.isAnimating) return;
+    if (_gameState.moveHistory.length <= _reviewBoundary) return;
 
     if (_gameState.currentPlayer == _playerColor &&
         _gameState.moveHistory.isNotEmpty) {
@@ -397,7 +419,7 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
   bool _canPlayerMove() {
     return _isInitialized &&
         !_isAutoPlaying &&
-        !_isResolvingWrongMove &&
+        !_showingResult &&
         _gameState.currentPlayer == _playerColor;
   }
 
@@ -419,6 +441,20 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
 
   void _recomputeProgressFromHistory() {
     final history = _gameState.moveHistory;
+    // Undoing the opening must also restore the original hint and reply.
+    if (history.isEmpty) {
+      _alternativeMoves = null;
+    } else if (history.length == 1 &&
+        !_isMaterialGainPuzzle &&
+        _playerColor == PieceColor.blue &&
+        _targetPlayerMoveCount == 3 &&
+        _solutionStartIndex == 0) {
+      _alternativeMoves = alternativeMateLine(
+        fen: widget.game['fen'] as String?,
+        primary: _primaryMoves,
+        opening: history.first.toUCI(),
+      );
+    }
     var matchedMoves = 0;
 
     while (_solutionStartIndex + matchedMoves < _solutionMoves.length &&
@@ -450,7 +486,11 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
     }
 
     if (!_isFollowingSolutionLine) {
-      _handlePuzzleFailure(message: '정답 수순에서 벗어났습니다.');
+      _handlePuzzleFailure(
+        message: '이 문제는 기물을 잡는 순서까지 확인해요. '
+            '내 ${_playerSolvedMoveCount()}번째 수가 예시와 달라 이후의 이득을 확인할 수 없어요. '
+            '복기에서 어느 말을 옮겼는지 확인해 보세요.',
+      );
       return true;
     }
 
@@ -463,20 +503,15 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
       );
       _materialGainResult = result;
       if (result.success) {
-        if (mounted) {
-          setState(() {
-            _wrongMoveMessage = null;
-          });
-        }
-        _showPuzzleCompleteDialogOnce();
+        _finishAttempt(solved: true);
       } else {
-        _handlePuzzleFailure(message: result.message);
+        _handlePuzzleFailure();
       }
       return true;
     }
 
     if (_gameState.isGameOver || _gameState.currentPlayerHasNoEscape) {
-      _handlePuzzleFailure(message: '목표 기물을 얻기 전에 대국이 종료되었습니다.');
+      _handlePuzzleFailure(message: '기물 교환을 끝까지 확인하기 전에 대국이 끝났어요.');
       return true;
     }
 
@@ -513,6 +548,12 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
   }
 
   String get _objectiveInstruction {
+    if (widget.review != null) {
+      return '복습 · 막혔던 자리에서 남은 수를 두세요. 힌트 없이 풀어 보세요.';
+    }
+    if (_alternativeMoves != null && _isFollowingSolutionLine) {
+      return '다른 외통 첫 수를 찾았어요. 이어서 풀거나 대표 수순을 연습해 보세요.';
+    }
     return PuzzleObjective.instructionForPuzzle(<String, dynamic>{
       'objectiveType': _objectiveType,
       'objective': _objective,
@@ -521,22 +562,93 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
     });
   }
 
-  String get _completionMessage {
-    if (_isMaterialGainPuzzle) {
-      return _materialGainResult?.message ?? '목표 기물을 얻고 유리한 형세를 만들었습니다.';
+  Future<void> _finishAttempt({
+    required bool solved,
+    String? problem,
+    bool dataError = false,
+    Move? verifiedReply,
+    bool bikjang = false,
+    bool counterCheck = false,
+  }) async {
+    if (!mounted || _showingResult) return;
+    setState(() => _showingResult = true);
+    if (!dataError) {
+      if (!solved) _savePracticePosition(hint: false);
+      // A suffix is not a full solve. Review mode is deliberately isolated
+      // from official successes, streaks and randomized feed quotas.
+      if (widget.review == null) {
+        _recordAttemptResult(solved: solved);
+      } else if (solved && _cleanReview) {
+        _cleanReview = false;
+        unawaited(_persist(widget.review!.advance()));
+      }
     }
-    return '주어진 수 안에 상대의 탈출수를 모두 막았습니다.';
-  }
 
-  void _showPuzzleCompleteDialogOnce() {
-    if (_completionDialogShown) return;
-    _completionDialogShown = true;
-    _recordAttemptResult(solved: true);
-
-    Future.delayed(const Duration(milliseconds: 400), () {
-      if (!mounted) return;
-      _showPuzzleCompleteDialog();
-    });
+    final state = _gameState;
+    Move? reply;
+    if (!solved &&
+        !_isMaterialGainPuzzle &&
+        !state.isGameOver &&
+        state.currentPlayer != _playerColor &&
+        problem == null) {
+      final candidate = verifiedReply ?? state.firstLegalMoveForCurrentPlayer;
+      if (candidate != null && state.canPlayMove(candidate)) reply = candidate;
+    }
+    final explanation = PuzzleExplanation.fromPosition(
+      board: state.board,
+      history: state.moveHistory,
+      solved: solved,
+      moveLimit: _playerTotalMoveCount(),
+      inCheck: state.isInCheck,
+      gameOverReason: state.gameOverReason,
+      legalReply: reply,
+      verified: verifiedReply != null,
+      bikjang: bikjang,
+      counterCheck: counterCheck,
+      gain: _materialGainResult,
+      minimumGain: _objective['minNetMaterialGainCp'] as int?,
+      problem: problem,
+    );
+    final settings = context.read<SettingsProvider>();
+    final generated = widget.game['feedType'] == 'generated';
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    final action = await showDialog<_PuzzleAction>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => _PuzzleResultDialog(
+        explanation: explanation,
+        solved: solved,
+        generated: generated,
+        reviewing: widget.review != null,
+        dataError: dataError,
+        flipBoard: _playerColor == PieceColor.red,
+        boardSkin: settings.boardSkin,
+        pieceSkin: settings.pieceSkin,
+      ),
+    );
+    if (!mounted) return;
+    switch (action) {
+      case _PuzzleAction.retryHere:
+        // A review response is only a preview. Undo an actual opponent
+        // move only when a complete pair was played.
+        if (_gameState.moveHistory.length.isEven) _gameState.undoMove();
+        _gameState.undoMove();
+        setState(() {
+          _attemptResultRecorded = false;
+          _materialGainResult = null;
+          _showingResult = false;
+        });
+      case _PuzzleAction.retry:
+      case _PuzzleAction.hint:
+        await _resetPuzzle(withHint: action == _PuzzleAction.hint);
+      case _PuzzleAction.home:
+        Navigator.popUntil(context, (route) => route.isFirst);
+      case _PuzzleAction.next:
+      case _PuzzleAction.leave:
+      case null:
+        Navigator.pop(context, solved);
+    }
   }
 
   void _recordAttemptResult({required bool solved}) {
@@ -576,42 +688,6 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
         ),
       );
     }
-  }
-
-  void _showPuzzleCompleteDialog() {
-    final isGeneratedFeed = widget.game['feedType'] == 'generated';
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        title: const Text('퍼즐 완료'),
-        content: Text(_completionMessage),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              if (isGeneratedFeed) {
-                Navigator.popUntil(context, (route) => route.isFirst);
-              } else {
-                Navigator.pop(context, true);
-              }
-            },
-            child: Text(isGeneratedFeed ? '메인 메뉴' : '목록으로'),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              if (isGeneratedFeed) {
-                Navigator.pop(context, true);
-              } else {
-                _resetPuzzle();
-              }
-            },
-            child: Text(isGeneratedFeed ? '다음 문제' : '다시 풀기'),
-          ),
-        ],
-      ),
-    );
   }
 
   Move? _parseSolutionMove(String rawMove) {
@@ -655,6 +731,60 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
     );
   }
 
+  Future<void> _persist(Future<bool> operation) async {
+    try {
+      await operation;
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('복습 일정을 기기에 저장하지 못했어요.')),
+        );
+      }
+    }
+  }
+
+  void _savePracticePosition({required bool hint}) {
+    _cleanReview = false;
+    if (_isMaterialGainPuzzle || _solutionStartIndex != 0) return;
+    final history = _gameState.moveHistory;
+    // If an earlier move already departed from the verified line, restart
+    // there rather than from an arbitrary engine reply to that move.
+    final maxLength = hint ? history.length : history.length - 1;
+    if (maxLength < 0) return;
+    final matched = _solutionIndex.clamp(0, maxLength);
+    final prefix = history
+        .take(matched - matched % 2)
+        .map((move) => move.toUCI())
+        .toList();
+    unawaited(_persist(PuzzleRecall.remember(widget.game, prefix, hint: hint)));
+  }
+
+  Future<void> _pieceOnly() async {
+    final move = _expectedSolutionMoveForCurrentTurn();
+    if (!_canPlayerMove() || move == null || !_gameState.canPlayMove(move)) {
+      return;
+    }
+    final piece = _gameState.board.getPiece(move.from);
+    if (piece == null) return;
+    _savePracticePosition(hint: true);
+    if (_gameState.showHint) _gameState.hideHint();
+    if (_gameState.selectedPosition != move.from) {
+      await _gameState.onSquareTapped(move.from);
+    }
+    if (!mounted) return;
+    final name =
+        piece.type == PieceType.soldier && piece.color == PieceColor.red
+            ? '병'
+            : PuzzleObjective.pieceTypeLabel(piece.type);
+    final square =
+        '${String.fromCharCode(65 + move.from.file)}${move.from.rank + 1}';
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text('$square의 $name 선택 · 표시된 칸 중 어디로 갈까요?')));
+  }
+
   Future<void> _toggleHint() async {
     if (_gameState.showHint) {
       _gameState.hideHint();
@@ -664,6 +794,7 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
 
     final move = _expectedSolutionMoveForCurrentTurn();
     if (move != null) {
+      _savePracticePosition(hint: true);
       _gameState.setManualHint(move.from, move.to);
       return;
     }
@@ -673,6 +804,14 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_restoreFailed) {
+      return Scaffold(
+          body: Center(
+              child: TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('이 위치를 복원할 수 없어요. 돌아가기'),
+      )));
+    }
     return ChangeNotifierProvider<GameState>.value(
       value: _gameState,
       child: Scaffold(
@@ -863,22 +1002,47 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
                                 children: [
                                   _buildGameButton(
                                     icon: Icons.refresh,
-                                    label: '다시 시작',
+                                    label: widget.review != null
+                                        ? '복습 초기화'
+                                        : _alternativeMoves == null
+                                            ? '다시 시작'
+                                            : '대표 수순',
                                     color: Colors.white,
-                                    onPressed: _resetPuzzle,
+                                    onPressed: _canPlayerMove() &&
+                                            !gameState.isAnimating
+                                        ? () => _resetPuzzle(
+                                            withHint: widget.review == null &&
+                                                _alternativeMoves != null)
+                                        : null,
+                                  ),
+                                  _buildGameButton(
+                                    icon: Icons.touch_app_outlined,
+                                    label: '기물만',
+                                    color: Colors.amber,
+                                    onPressed: _canPlayerMove() &&
+                                            !gameState.isAnimating &&
+                                            _expectedSolutionMoveForCurrentTurn() !=
+                                                null
+                                        ? _pieceOnly
+                                        : null,
                                   ),
                                   _buildGameButton(
                                     icon: Icons.lightbulb,
                                     label: '힌트',
                                     color: Colors.amber,
-                                    onPressed:
-                                        _canPlayerMove() ? _toggleHint : null,
+                                    onPressed: _canPlayerMove() &&
+                                            !gameState.isAnimating
+                                        ? _toggleHint
+                                        : null,
                                   ),
                                   _buildGameButton(
                                     icon: Icons.undo,
                                     label: '무르기',
                                     color: Colors.blueAccent,
-                                    onPressed: gameState.moveHistory.isNotEmpty
+                                    onPressed: _canPlayerMove() &&
+                                            !gameState.isAnimating &&
+                                            gameState.moveHistory.length >
+                                                _reviewBoundary
                                         ? _undoPuzzleTurn
                                         : null,
                                   ),
@@ -895,27 +1059,6 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
                           const GameNotificationOverlay(
                             type: NotificationType.escapeCheck,
                           ),
-                        if (_wrongMoveMessage != null)
-                          Center(
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 24,
-                                vertical: 12,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.red.withValues(alpha: 0.9),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Text(
-                                _wrongMoveMessage!,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ),
                       ],
                     );
                   },
@@ -931,23 +1074,214 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
     required Color color,
     VoidCallback? onPressed,
   }) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        IconButton(
-          icon: Icon(icon),
-          color: onPressed != null ? color : Colors.grey,
-          iconSize: 32,
-          onPressed: onPressed,
+    return Expanded(
+      child: TextButton(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          foregroundColor: color,
+          disabledForegroundColor: Colors.grey,
+          padding: const EdgeInsets.symmetric(vertical: 6),
         ),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            color: onPressed != null ? color : Colors.grey,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 30),
+          const SizedBox(height: 3),
+          Text(label,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 12)),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Review navigates immutable snapshots only. It never plays a move, requests
+/// an engine hint, or records a second result for this attempt.
+class _PuzzleResultDialog extends StatefulWidget {
+  const _PuzzleResultDialog({
+    required this.explanation,
+    required this.solved,
+    required this.generated,
+    required this.reviewing,
+    required this.dataError,
+    required this.flipBoard,
+    required this.boardSkin,
+    required this.pieceSkin,
+  });
+
+  final PuzzleExplanation explanation;
+  final bool solved;
+  final bool generated;
+  final bool reviewing;
+  final bool dataError;
+  final bool flipBoard;
+  final String boardSkin;
+  final String pieceSkin;
+
+  @override
+  State<_PuzzleResultDialog> createState() => _PuzzleResultDialogState();
+}
+
+class _PuzzleResultDialogState extends State<_PuzzleResultDialog> {
+  bool get _retry => !widget.solved && !widget.dataError;
+  late int? _step = _retry ? 0 : null;
+
+  @override
+  Widget build(BuildContext context) {
+    final frames = _retry && _step != null
+        ? widget.explanation.retryFrames
+        : widget.explanation.frames;
+    final step = _step;
+    final playing = step != null;
+    final last = frames.length - 1;
+    final title = widget.dataError
+        ? '문제 확인이 필요해요'
+        : widget.solved
+            ? (widget.reviewing ? '복습 완료' : '퍼즐 완료')
+            : '다시 도전해 보세요';
+    final skip = widget.generated && (widget.solved || widget.dataError);
+    void finish(_PuzzleAction action) => Navigator.pop(context, action);
+
+    return PopScope<_PuzzleAction>(
+      canPop: !playing,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped && playing) setState(() => _step = null);
+      },
+      child: Dialog(
+        backgroundColor: const Color(0xFFFFF9EF),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+        child: SizedBox(
+          width: 396,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  playing ? (_retry ? '어디서 막혔을까요?' : '내 수 복기') : title,
+                  style: const TextStyle(
+                      fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 14),
+                if (playing) ...[
+                  Text(
+                    frames[step].label,
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 8),
+                  AspectRatio(
+                    aspectRatio: 9 / 10,
+                    child: IgnorePointer(
+                      child: JanggiBoardWidget(
+                        board: frames[step].board,
+                        flipBoard: widget.flipBoard,
+                        hintMove: frames[step].arrow,
+                        boardSkin: widget.boardSkin,
+                        pieceSkin: widget.pieceSkin,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(frames[step].description,
+                      style: const TextStyle(height: 1.35)),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      IconButton(
+                        tooltip: '이전 장면',
+                        icon: const Icon(Icons.chevron_left),
+                        onPressed: step == 0
+                            ? null
+                            : () => setState(() => _step = step - 1),
+                      ),
+                      Text('${step + 1} / ${frames.length}'),
+                      if (_retry && step != last)
+                        TextButton.icon(
+                          onPressed: () => setState(() => _step = step + 1),
+                          icon: const Icon(Icons.chevron_right),
+                          label:
+                              Text(step == 0 && last > 1 ? '상대 수 보기' : '결과 보기'),
+                        )
+                      else
+                        IconButton(
+                          tooltip: '다음 장면',
+                          icon: const Icon(Icons.chevron_right),
+                          onPressed: step == last
+                              ? null
+                              : () => setState(() => _step = step + 1),
+                        ),
+                    ],
+                  ),
+                ] else ...[
+                  if (last > 0) ...[
+                    Text(
+                      '${frames[last - 1].label}  ·  ${frames[last - 1].description}',
+                      style: const TextStyle(
+                        color: Color(0xFF704521),
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  Text(widget.explanation.reason,
+                      style: const TextStyle(height: 1.5)),
+                  if (widget.reviewing)
+                    const Text('복습 결과는 기존 문제 풀이 기록과 따로 관리해요.'),
+                  if (widget.dataError) const Text('이번 시도는 오답으로 기록하지 않았어요.'),
+                  if (last > 0)
+                    OutlinedButton.icon(
+                      onPressed: () => setState(() => _step = 0),
+                      icon: const Icon(Icons.replay),
+                      label: const Text('내 수 복기'),
+                    ),
+                ],
+                const SizedBox(height: 8),
+                if (_retry)
+                  FilledButton.icon(
+                    onPressed: () => finish(_PuzzleAction.retryHere),
+                    icon: const Icon(Icons.undo),
+                    label: const Text('이 자리에서 다시 두기'),
+                  ),
+                Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    if (playing)
+                      TextButton(
+                        onPressed: () => setState(() => _step = null),
+                        child: const Text('결과로'),
+                      )
+                    else ...[
+                      TextButton(
+                        onPressed: () => finish(
+                          widget.generated || widget.reviewing
+                              ? _PuzzleAction.home
+                              : _PuzzleAction.leave,
+                        ),
+                        child: Text(widget.generated || widget.reviewing
+                            ? '메인 메뉴'
+                            : '목록으로'),
+                      ),
+                      if (!widget.solved && !widget.dataError)
+                        TextButton(
+                          onPressed: () => finish(_PuzzleAction.hint),
+                          child: Text(
+                              widget.reviewing ? '복습 힌트로 재도전' : '첫 수 힌트로 재도전'),
+                        ),
+                      FilledButton(
+                        onPressed: () => finish(
+                          skip ? _PuzzleAction.next : _PuzzleAction.retry,
+                        ),
+                        child: Text(skip ? '다음 문제' : '다시 풀기'),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
-      ],
+      ),
     );
   }
 }

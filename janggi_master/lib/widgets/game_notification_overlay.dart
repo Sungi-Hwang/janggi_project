@@ -15,6 +15,7 @@ enum NotificationType {
 class GameNotificationOverlay extends StatefulWidget {
   final NotificationType? type;
   final String? customMessage;
+  final VoidCallback? onReview;
   final VoidCallback? onMainMenu; // 메인 메뉴로 가기
   final VoidCallback? onRestart; // 재시작
 
@@ -23,6 +24,7 @@ class GameNotificationOverlay extends StatefulWidget {
     this.type,
     this.customMessage,
     this.onMainMenu,
+    this.onReview,
     this.onRestart,
   });
 
@@ -337,7 +339,7 @@ class _GameNotificationOverlayState extends State<GameNotificationOverlay>
       children: [
         SizedBox(
           width: 400,
-          height: 400,
+          height: math.min(400.0, MediaQuery.sizeOf(context).height * 0.46),
           child: Stack(
             alignment: Alignment.center,
             children: [
@@ -373,9 +375,17 @@ class _GameNotificationOverlayState extends State<GameNotificationOverlay>
 
         // Buttons for win/lose
         if (isWinOrLose && _fadeAnimation.value > 0.5) ...[
-          const SizedBox(height: 30),
-          Row(
-            mainAxisSize: MainAxisSize.min,
+          if (widget.onReview != null)
+            FilledButton.icon(
+              onPressed: widget.onReview,
+              icon: const Icon(Icons.history),
+              label: const Text('기보 복기'),
+            ),
+          const SizedBox(height: 12),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 16,
+            runSpacing: 8,
             children: [
               // 메인 메뉴 버튼
               ElevatedButton(
@@ -395,7 +405,6 @@ class _GameNotificationOverlayState extends State<GameNotificationOverlay>
                   style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                 ),
               ),
-              const SizedBox(width: 20),
               // 재시작 버튼
               ElevatedButton(
                 onPressed: widget.onRestart,

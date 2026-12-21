@@ -9,6 +9,7 @@ import 'models/rule_mode.dart';
 import 'providers/community_auth_provider.dart';
 import 'providers/monetization_provider.dart';
 import 'providers/settings_provider.dart';
+import 'screens/beginner_screen.dart';
 import 'screens/community_puzzle_list_screen.dart';
 import 'screens/custom_puzzle_editor_screen.dart';
 import 'screens/game_screen.dart' show GameMode, GameScreen;
@@ -21,6 +22,7 @@ import 'services/settings_service.dart';
 import 'services/sound_manager.dart';
 import 'theme/janggi_skin.dart';
 import 'widgets/ad_banner_slot.dart';
+import 'widgets/daily_puzzle_card.dart';
 
 const bool kAutoAiTest =
     bool.fromEnvironment('AUTO_AI_TEST', defaultValue: false);
@@ -142,7 +144,30 @@ class MainMenu extends StatelessWidget {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         _buildTitle(context),
-                        const SizedBox(height: 48),
+                        const SizedBox(height: 20),
+                        const DailyPuzzleCard(),
+                        const SizedBox(height: 12),
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 48),
+                            foregroundColor: const Color(0xFFFFDF9B),
+                            backgroundColor: const Color(0xF51E1712),
+                            side: const BorderSide(color: Color(0xFFBF9755)),
+                          ),
+                          icon: const Icon(Icons.school_outlined),
+                          label: const Text('장기 입문 · 2분 실습'),
+                          onPressed: () => Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) => BeginnerScreen(
+                                ruleMode: settings.ruleMode,
+                                pieceSkin: settings.pieceSkin,
+                                boardSkin: settings.boardSkin,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
                         _buildMenuButton(
                           context: context,
                           label: 'AI 대국',

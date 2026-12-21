@@ -56,8 +56,26 @@ List<Map<String, dynamic>> _loadBundledCatalog() {
 
 List<Map<String, dynamic>> _loadPublishedGenerated() {
   final file = File('dev/published_generated_puzzles_current.json');
-  if (!file.existsSync()) return const <Map<String, dynamic>>[];
-  final decoded = jsonDecode(file.readAsStringSync(encoding: utf8)) as List;
+  // Keep the original singleWhere check for missing or duplicate IDs in
+  // a local export. A fresh checkout has no snapshot of the live feed.
+  final List<dynamic> decoded;
+  if (file.existsSync()) {
+    decoded = jsonDecode(file.readAsStringSync(encoding: utf8)) as List;
+  } else {
+    // Same position as generated_puzzle_quality_guard_test.dart. Its board
+    // and side hash to the published ID in tool/upload_generated_puzzles.dart.
+    // Reconstructed with the bundled janggi engine (go depth 10, mate 3).
+    decoded = const [
+      {
+        'id': 'gp_-125673c40ecb5aca',
+        'fen': '9/4a4/3a1k3/p2C2pp1/9/2b6/4p1PP1/2n6/3K5/9 b - - 5 26',
+        'to_move': 'red',
+        'mate_in': 3,
+        'solution': ['e4e3', 'g4f4', 'c3b1', 'd2d1', 'e3e2'],
+        'source': 'regression_fixture',
+      },
+    ];
+  }
   return decoded.whereType<Map>().map((row) {
     final puzzle = Map<String, dynamic>.from(row);
     final mateIn = (puzzle['mate_in'] as num?)?.toInt() ??
@@ -73,7 +91,9 @@ List<Map<String, dynamic>> _loadPublishedGenerated() {
       'toMove': puzzle['to_move'] ?? puzzle['toMove'],
       'source': puzzle['source'] ?? 'generated_selfplay_feed',
       'feedType': 'generated',
-      'dataset': 'published_generated',
+      'dataset': puzzle['source'] == 'regression_fixture'
+          ? 'regression_fixture'
+          : 'published_generated',
     };
   }).toList(growable: false);
 }
