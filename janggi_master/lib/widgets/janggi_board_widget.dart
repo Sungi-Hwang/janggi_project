@@ -5,7 +5,10 @@ import '../models/piece.dart';
 import '../models/position.dart';
 import '../models/move.dart';
 import '../theme/janggi_skin.dart';
+import 'board_lines_painter.dart';
 import 'traditional_piece_widget.dart';
+
+export 'board_lines_painter.dart' show BoardLinesPainter;
 
 /// Widget that renders the Janggi board
 class JanggiBoardWidget extends StatefulWidget {
@@ -105,7 +108,6 @@ class _JanggiBoardWidgetState extends State<JanggiBoardWidget> {
           // Add padding to keep pieces within board
           const margin = 35.0;
           final innerWidth = constraints.maxWidth - (margin * 2);
-          final innerHeight = constraints.maxHeight - (margin * 2);
 
           // Calculate grid spacing (distance between intersection points)
           final gridSpacing = innerWidth / 8; // 8 spaces for 9 vertical lines
@@ -136,7 +138,7 @@ class _JanggiBoardWidgetState extends State<JanggiBoardWidget> {
                 left: margin,
                 top: margin,
                 child: CustomPaint(
-                  size: Size(innerWidth, innerHeight),
+                  size: Size(innerWidth, 9 * gridSpacing),
                   painter: BoardLinesPainter(
                     gridSpacing: gridSpacing,
                     flipBoard: widget.flipBoard,
@@ -538,104 +540,6 @@ class _JanggiBoardWidgetState extends State<JanggiBoardWidget> {
         return 'P';
     }
   }
-}
-
-/// Custom painter for board lines and palace diagonals
-class BoardLinesPainter extends CustomPainter {
-  final double gridSpacing;
-  final bool flipBoard;
-  final Color lineColor;
-  final double lineWidth;
-
-  BoardLinesPainter({
-    required this.gridSpacing,
-    required this.flipBoard,
-    required this.lineColor,
-    this.lineWidth = 1.5,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = lineColor
-      ..strokeWidth = lineWidth
-      ..style = PaintingStyle.stroke;
-
-    // Draw horizontal lines (10 lines for 10 ranks: 0-9)
-    for (int rank = 0; rank < 10; rank++) {
-      final y = rank * gridSpacing;
-      canvas.drawLine(
-        Offset(0, y),
-        Offset(size.width, y),
-        paint,
-      );
-    }
-
-    // Draw vertical lines (9 lines for 9 files: 0-8)
-    for (int file = 0; file < 9; file++) {
-      final x = file * gridSpacing;
-      canvas.drawLine(
-        Offset(x, 0),
-        Offset(x, size.height),
-        paint,
-      );
-    }
-
-    // Draw palace diagonals
-    _drawPalaceDiagonals(canvas, paint);
-  }
-
-  void _drawPalaceDiagonals(Canvas canvas, Paint paint) {
-    // Red palace (bottom) diagonals
-    final redPalaceBaseRank = flipBoard ? 7 : 0;
-    _drawDiagonalLines(
-      canvas,
-      paint,
-      baseRank: redPalaceBaseRank,
-      isFlipped: flipBoard,
-    );
-
-    // Blue palace (top) diagonals
-    final bluePalaceBaseRank = flipBoard ? 0 : 7;
-    _drawDiagonalLines(
-      canvas,
-      paint,
-      baseRank: bluePalaceBaseRank,
-      isFlipped: flipBoard,
-    );
-  }
-
-  void _drawDiagonalLines(
-    Canvas canvas,
-    Paint paint, {
-    required int baseRank,
-    required bool isFlipped,
-  }) {
-    // Files 3-5, ranks baseRank to baseRank+2
-    final leftFile = 3.0;
-    final rightFile = 5.0;
-    final topRank = (isFlipped ? baseRank : baseRank).toDouble();
-    final bottomRank = (isFlipped ? baseRank + 2 : baseRank + 2).toDouble();
-
-    // Draw X in the palace
-    canvas.drawLine(
-      Offset(leftFile * gridSpacing, topRank * gridSpacing),
-      Offset(rightFile * gridSpacing, bottomRank * gridSpacing),
-      paint,
-    );
-    canvas.drawLine(
-      Offset(rightFile * gridSpacing, topRank * gridSpacing),
-      Offset(leftFile * gridSpacing, bottomRank * gridSpacing),
-      paint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(BoardLinesPainter oldDelegate) =>
-      gridSpacing != oldDelegate.gridSpacing ||
-      flipBoard != oldDelegate.flipBoard ||
-      lineColor != oldDelegate.lineColor ||
-      lineWidth != oldDelegate.lineWidth;
 }
 
 /// Extension for _JanggiBoardWidgetState to add hint arrow

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/piece.dart';
 import '../models/position.dart';
 import '../utils/puzzle_share_codec.dart';
+import 'board_lines_painter.dart';
 
 class PuzzleBoardPreview extends StatelessWidget {
   const PuzzleBoardPreview({
@@ -37,7 +38,12 @@ class PuzzleBoardPreview extends StatelessWidget {
           return Stack(
             children: [
               Positioned.fill(
-                child: CustomPaint(painter: _PreviewBoardPainter()),
+                child: CustomPaint(
+                  painter: BoardLinesPainter.preview(
+                    flipBoard: flipBoard,
+                    lineColor: Colors.brown.shade800.withValues(alpha: 0.84),
+                  ),
+                ),
               ),
               for (int rank = 0; rank < 10; rank++)
                 for (int file = 0; file < 9; file++)
@@ -90,37 +96,6 @@ class _PreviewFrame extends StatelessWidget {
       ),
     );
   }
-}
-
-class _PreviewBoardPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.brown.shade800.withValues(alpha: 0.72)
-      ..strokeWidth = 0.8;
-    final cellWidth = size.width / 9;
-    final cellHeight = size.height / 10;
-
-    for (int file = 0; file < 9; file++) {
-      final x = file * cellWidth + cellWidth / 2;
-      canvas.drawLine(
-        Offset(x, cellHeight / 2),
-        Offset(x, size.height - cellHeight / 2),
-        paint,
-      );
-    }
-    for (int rank = 0; rank < 10; rank++) {
-      final y = rank * cellHeight + cellHeight / 2;
-      canvas.drawLine(
-        Offset(cellWidth / 2, y),
-        Offset(size.width - cellWidth / 2, y),
-        paint,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 class _PreviewPiece extends StatelessWidget {

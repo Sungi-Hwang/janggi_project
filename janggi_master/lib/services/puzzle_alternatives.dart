@@ -12,9 +12,9 @@ List<String>? alternativeMateLine({
     return null;
   }
   const lines = <String, List<String>>{
-    'i8i9': ['i8i9', 'e10f10', 'b9b8', 'd8e9', 'b8e8'],
+    'i8i9': ['i8i9', 'e10i10', 'h3h8', 'f9f8', 'b9b8'],
     'b9f9': ['b9f9', 'e10e9', 'i8e8', 'e9e8', 'c7b9'],
-    'h3h8': ['h3h8', 'e8h10', 'b9d9', 'd10d9', 'c7b9'],
+    'h3h8': ['h3h8', 'f9f8', 'i8i9', 'e10e9', 'b9b8'],
   };
   return lines[opening];
 }

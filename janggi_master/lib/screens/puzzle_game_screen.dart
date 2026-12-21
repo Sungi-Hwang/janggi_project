@@ -13,6 +13,7 @@ import '../screens/game_screen.dart' show GameMode;
 import '../services/puzzle_alternatives.dart';
 import '../services/puzzle_explanation.dart';
 import '../services/puzzle_progress_service.dart';
+import '../services/puzzle_refutations.dart';
 import '../services/random_puzzle_service.dart';
 import '../utils/gib_parser.dart';
 import '../utils/gib_puzzle_locator.dart';
@@ -86,7 +87,7 @@ class PuzzleGameScreen extends StatefulWidget {
   State<PuzzleGameScreen> createState() => _PuzzleGameScreenState();
 }
 
-enum _PuzzleAction { retry, hint, leave, next, home }
+enum _PuzzleAction { retryHere, retry, hint, leave, next, home }
 
 class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
   late final GameState _gameState;
@@ -169,12 +170,41 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
     }
 
     if (_gameState.currentPlayer != _playerColor) {
-      if (_playerSolvedMoveCount() >= _playerTotalMoveCount()) {
-        _handlePuzzleFailure();
+      _respondToPlayer();
+    }
+  }
+
+  Future<void> _respondToPlayer() async {
+    if (!_isFollowingSolutionLine &&
+        _playerTotalMoveCount() == 3 &&
+        widget.game['mateIn'] == 3) {
+      final history = List<Move>.of(_gameState.moveHistory);
+      final raw = await PuzzleRefutations.lookup(widget.game, history);
+      if (!mounted ||
+          !_isInitialized ||
+          _showingResult ||
+          _gameState.moveHistory.isEmpty ||
+          !identical(history.last, _gameState.moveHistory.last)) {
         return;
       }
-      _playOpponentMoveIfNeeded();
+      final move = raw == null ? null : _parseSolutionMove(raw.uci);
+      if (move != null && raw != null) {
+        final reply = move.copyWith(isPass: move.from == move.to);
+        if (_gameState.canPlayMove(reply)) {
+          await _finishAttempt(
+              solved: false,
+              verifiedReply: reply,
+              bikjang: raw.bikjang,
+              counterCheck: raw.counterCheck);
+          return;
+        }
+      }
     }
+    if (_playerSolvedMoveCount() >= _playerTotalMoveCount()) {
+      _handlePuzzleFailure();
+      return;
+    }
+    await _playOpponentMoveIfNeeded();
   }
 
   Future<void> _initializePuzzle() async {
@@ -508,6 +538,9 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
     required bool solved,
     String? problem,
     bool dataError = false,
+    Move? verifiedReply,
+    bool bikjang = false,
+    bool counterCheck = false,
   }) async {
     if (!mounted || _showingResult) return;
     setState(() => _showingResult = true);
@@ -520,7 +553,7 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
         !state.isGameOver &&
         state.currentPlayer != _playerColor &&
         problem == null) {
-      final candidate = state.firstLegalMoveForCurrentPlayer;
+      final candidate = verifiedReply ?? state.firstLegalMoveForCurrentPlayer;
       if (candidate != null && state.canPlayMove(candidate)) reply = candidate;
     }
     final explanation = PuzzleExplanation.fromPosition(
@@ -531,6 +564,9 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
       inCheck: state.isInCheck,
       gameOverReason: state.gameOverReason,
       legalReply: reply,
+      verified: verifiedReply != null,
+      bikjang: bikjang,
+      counterCheck: counterCheck,
       gain: _materialGainResult,
       minimumGain: _objective['minNetMaterialGainCp'] as int?,
       problem: problem,
@@ -554,6 +590,16 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
     );
     if (!mounted) return;
     switch (action) {
+      case _PuzzleAction.retryHere:
+        // A review response is only a preview. Undo an actual opponent
+        // move only when a complete pair was played.
+        if (_gameState.moveHistory.length.isEven) _gameState.undoMove();
+        _gameState.undoMove();
+        setState(() {
+          _attemptResultRecorded = false;
+          _materialGainResult = null;
+          _showingResult = false;
+        });
       case _PuzzleAction.retry:
       case _PuzzleAction.hint:
         await _resetPuzzle(withHint: action == _PuzzleAction.hint);
@@ -956,11 +1002,14 @@ class _PuzzleResultDialog extends StatefulWidget {
 }
 
 class _PuzzleResultDialogState extends State<_PuzzleResultDialog> {
-  int? _step;
+  bool get _retry => !widget.solved && !widget.dataError;
+  late int? _step = _retry ? 0 : null;
 
   @override
   Widget build(BuildContext context) {
-    final frames = widget.explanation.frames;
+    final frames = _retry && _step != null
+        ? widget.explanation.retryFrames
+        : widget.explanation.frames;
     final step = _step;
     final playing = step != null;
     final last = frames.length - 1;
@@ -988,7 +1037,7 @@ class _PuzzleResultDialogState extends State<_PuzzleResultDialog> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  playing ? '내 수 복기' : title,
+                  playing ? (_retry ? '어디서 막혔을까요?' : '내 수 복기') : title,
                   style: const TextStyle(
                       fontSize: 20, fontWeight: FontWeight.bold),
                 ),
@@ -1012,7 +1061,8 @@ class _PuzzleResultDialogState extends State<_PuzzleResultDialog> {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  Text(frames[step].description),
+                  Text(frames[step].description,
+                      style: const TextStyle(height: 1.35)),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -1024,13 +1074,21 @@ class _PuzzleResultDialogState extends State<_PuzzleResultDialog> {
                             : () => setState(() => _step = step - 1),
                       ),
                       Text('${step + 1} / ${frames.length}'),
-                      IconButton(
-                        tooltip: '다음 장면',
-                        icon: const Icon(Icons.chevron_right),
-                        onPressed: step == last
-                            ? null
-                            : () => setState(() => _step = step + 1),
-                      ),
+                      if (_retry && step != last)
+                        TextButton.icon(
+                          onPressed: () => setState(() => _step = step + 1),
+                          icon: const Icon(Icons.chevron_right),
+                          label:
+                              Text(step == 0 && last > 1 ? '상대 수 보기' : '결과 보기'),
+                        )
+                      else
+                        IconButton(
+                          tooltip: '다음 장면',
+                          icon: const Icon(Icons.chevron_right),
+                          onPressed: step == last
+                              ? null
+                              : () => setState(() => _step = step + 1),
+                        ),
                     ],
                   ),
                 ] else ...[
@@ -1055,6 +1113,12 @@ class _PuzzleResultDialogState extends State<_PuzzleResultDialog> {
                     ),
                 ],
                 const SizedBox(height: 8),
+                if (_retry)
+                  FilledButton.icon(
+                    onPressed: () => finish(_PuzzleAction.retryHere),
+                    icon: const Icon(Icons.undo),
+                    label: const Text('이 자리에서 다시 두기'),
+                  ),
                 Wrap(
                   alignment: WrapAlignment.end,
                   spacing: 6,

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:janggi_master/models/position.dart';
+import 'package:janggi_master/models/rule_mode.dart';
+import 'package:janggi_master/services/puzzle_refutations.dart';
 import 'package:janggi_master/providers/settings_provider.dart';
 import 'package:janggi_master/screens/puzzle_game_screen.dart';
 import 'package:janggi_master/services/daily_puzzle.dart';
@@ -19,12 +21,14 @@ const game = <String, dynamic>{
   'toMove': 'blue',
 };
 
-Future<void> start(WidgetTester t, Map<String, dynamic> puzzle) async {
+Future<void> start(WidgetTester t, Map<String, dynamic> puzzle,
+    {RuleMode mode = RuleMode.casualDefault}) async {
   await t.binding.setSurfaceSize(const Size(390, 840));
   addTearDown(() => t.binding.setSurfaceSize(null));
   SharedPreferences.setMockInitialValues({});
   final settings = SettingsService();
   await settings.init();
+  await settings.setRuleMode(mode);
   await t.pumpWidget(
     ChangeNotifierProvider(
       create: (_) => SettingsProvider(settings),
@@ -62,10 +66,90 @@ Future<void> playUci(WidgetTester t, String move) async {
 }
 
 void main() {
+  for (final mode in RuleMode.values) {
+    testWidgets(
+        '$mode bikjang pass, alternative hint after retry and ordinary pass',
+        (t) async {
+      final catalog = await t.runAsync(DailyPuzzle.loadCatalog);
+      final puzzle = catalog!.singleWhere((p) => p['id'] == 'm3_28');
+      await t.runAsync(() => PuzzleRefutations.lookup(puzzle, []));
+      await start(t, puzzle, mode: mode);
+      await playUci(t, 'i8i9');
+      await playUci(t, 'e2d3');
+      Future<void> checkPass({required bool bikjang}) async {
+        expect(find.text('내 수 · 2번째'), findsOneWidget);
+        await t.tap(find.text('상대 수 보기'));
+        await t.pumpAndSettle();
+        expect(find.text('한 수 쉼'), findsOneWidget);
+        expect(
+            t
+                .widget<JanggiBoardWidget>(find.byType(JanggiBoardWidget).last)
+                .hintMove,
+            isNull);
+        await t.tap(find.text('결과 보기'));
+        await t.pumpAndSettle();
+        expect(
+            find.textContaining('빅장'), bikjang ? findsOneWidget : findsNothing);
+        await t.tap(find.text('이 자리에서 다시 두기'));
+        await t.pumpAndSettle();
+        expect(active(t).hintMove, isNull);
+      }
+
+      await checkPass(bikjang: true);
+      await t.tap(find.byIcon(Icons.lightbulb));
+      await t.pumpAndSettle();
+      expect(active(t).hintMove?.toUCI(), 'h3h8');
+      await playUci(t, 'h3h8');
+      await playUci(t, 'b9b8');
+      expect(find.text('퍼즐 완료'), findsOneWidget);
+      await t.pump(const Duration(seconds: 2));
+      await t.pumpWidget(const SizedBox());
+      await start(t, catalog.singleWhere((p) => p['id'] == 'm3_26'),
+          mode: mode);
+      await playUci(t, 'e6g7');
+      await playUci(t, 'd7c7');
+      await checkPass(bikjang: false);
+      await t.pump(const Duration(seconds: 2));
+    });
+    testWidgets(
+        '$mode replay a verified defense and retry only the second move',
+        (t) async {
+      final catalog = await t.runAsync(DailyPuzzle.loadCatalog);
+      final puzzle = catalog!.singleWhere((p) => p['id'] == 'm3_28');
+      await t.runAsync(() => PuzzleRefutations.lookup(puzzle, []));
+      await start(t, puzzle, mode: mode);
+      await playUci(t, 'b9b8');
+      await playUci(t, 'b8b1');
+      JanggiBoardWidget review() =>
+          t.widget<JanggiBoardWidget>(find.byType(JanggiBoardWidget).last);
+      expect(find.text('내 수 · 2번째'), findsOneWidget);
+      expect(review().hintMove?.toUCI(), 'b8b1');
+      expect(find.textContaining('B8 → E8'), findsNothing);
+      await t.tap(find.text('상대 수 보기'));
+      await t.pumpAndSettle();
+      expect(review().hintMove?.toUCI(), 'e9f10');
+      await t.tap(find.text('결과 보기'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('F10 칸'), findsOneWidget);
+      const f10 = Position(file: 5, rank: 9);
+      expect(review().board.getPiece(f10), isNotNull);
+      expect(active(t).board.getPiece(f10), isNull);
+      await t.tap(find.text('이 자리에서 다시 두기'));
+      await t.pumpAndSettle();
+      expect(active(t).hintMove, isNull);
+      await playUci(t, 'b8e8');
+      await playUci(t, 'i8i10');
+      expect(find.text('퍼즐 완료'), findsOneWidget);
+      final record = await PuzzleProgressService.loadProgress('m3_28');
+      expect(record.attempts, 2);
+      expect(record.solvedCount, 1);
+      await t.pump(const Duration(seconds: 2));
+    });
+  }
   for (final line in const [
-    ['i8i9', 'b9b8', 'b8e8'],
+    ['i8i9', 'h3h8', 'b9b8'],
     ['b9f9', 'i8e8', 'c7b9'],
-    ['h3h8', 'b9d9', 'c7b9'],
+    ['h3h8', 'i8i9', 'b9b8'],
   ]) {
     testWidgets('m3_28 ${line.first} counts only the completed mate',
         (t) async {
@@ -102,12 +186,10 @@ void main() {
     await start(t, game);
     await play(t, 1);
     await t.pump(const Duration(seconds: 2));
-    expect(find.textContaining('가능한 응수 예시'), findsOneWidget);
+    expect(find.text('어디서 막혔을까요?'), findsOneWidget);
     expect(find.textContaining('차 A1 → A2'), findsOneWidget);
-    await t.tap(find.text('내 수 복기'));
-    await t.pumpAndSettle();
-    expect(find.text('1 / 2'), findsOneWidget);
-    await t.tap(find.byTooltip('다음 장면'));
+    expect(find.text('1 / 3'), findsOneWidget);
+    await t.tap(find.text('상대 수 보기'));
     await t.pumpAndSettle();
     expect(find.text('상대가 둘 수 있는 예시'), findsOneWidget);
     await t.tap(find.text('결과로'));

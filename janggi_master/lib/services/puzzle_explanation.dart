@@ -18,10 +18,11 @@ class PuzzleReviewFrame {
 /// Explain the result from the played line, not the example solution.
 /// The screen supplies a reply only after checking it against the active rules.
 class PuzzleExplanation {
-  const PuzzleExplanation._(this.reason, this.frames);
+  const PuzzleExplanation._(this.reason, this.frames, this.retryFrames);
 
   final String reason;
   final List<PuzzleReviewFrame> frames;
+  final List<PuzzleReviewFrame> retryFrames;
 
   static String _square(Position p) =>
       '${String.fromCharCode(65 + p.file)}${p.rank + 1}';
@@ -63,6 +64,9 @@ class PuzzleExplanation {
     required bool inCheck,
     String? gameOverReason,
     Move? legalReply,
+    bool verified = false,
+    bool bikjang = false,
+    bool counterCheck = false,
     MaterialGainRuntimeResult? gain,
     int? minimumGain,
     String? problem,
@@ -113,9 +117,27 @@ class PuzzleExplanation {
           : '상대가 규칙에 맞게 둘 수 있는 수가 남지 않았어요. 내 $used수로 목표를 달성했어요.';
     } else if (legalReply != null) {
       final reply = _move(board, legalReply);
-      reason = '내게 주어진 $moveLimit수를 모두 썼어요. '
-          '${inCheck ? '장군을 불렀지만 상대가 피할 수 있어요.' : '상대에게 아직 둘 수 있는 수가 있어요.'}'
-          '\n가능한 응수 예시 · $reply';
+      final String defense;
+      if (bikjang && legalReply.isPass) {
+        defense = '두 궁이 마주 본 빅장이에요. 상대가 한 수 쉬어 빅장을 받아들이면 외통이 성립하지 않아요.';
+      } else if (legalReply.isPass) {
+        defense = '상대가 한 수 쉴 수 있어요. 말은 움직이지 않고 차례만 넘겨요.';
+      } else if (board.getPiece(legalReply.to) != null) {
+        final captured = _piece(board.getPiece(legalReply.to)!);
+        defense = '상대가 ${_square(legalReply.to)} 칸에 있는 내 $captured 말을 잡아요.';
+      } else if (board.getPiece(legalReply.from)?.type == PieceType.general) {
+        defense = '상대 궁이 ${_square(legalReply.to)} 칸으로 피할 수 있어요.';
+      } else if (inCheck) {
+        defense = '상대가 ${_square(legalReply.to)} 칸에서 장군을 막을 수 있어요.';
+      } else {
+        defense = '상대에게 아직 ${_square(legalReply.to)} 칸으로 옮길 수 있는 말이 있어요.';
+      }
+      final result = used >= moveLimit
+          ? '주어진 $moveLimit수를 모두 썼지만 외통이 아니에요.'
+          : '이렇게 받으면 $moveLimit수 안에 외통을 강제할 수 없어요.';
+      final counter = counterCheck ? ' 이번에는 내 궁이 장군을 받아요.' : '';
+      reason = bikjang ? defense : '$defense$counter $result';
+      if (!verified) reason += '\n가능한 응수 예시 · $reply';
     } else {
       reason = '이번에는 목표를 이루지 못했어요. 직전 수를 복기하며 내 궁을 지킬 길을 찾아보세요.';
     }
@@ -125,14 +147,23 @@ class PuzzleExplanation {
         gain == null &&
         gameOverReason == null &&
         legalReply != null;
-    return PuzzleExplanation._(reason, [
+    final frames = [
       ...steps.reversed,
       PuzzleReviewFrame(
         board.copy(),
-        showReply ? '상대가 둘 수 있는 예시' : '마지막 국면',
+        showReply ? (verified ? '상대가 막는 수' : '상대가 둘 수 있는 예시') : '마지막 국면',
         showReply ? _move(board, legalReply) : reason,
         showReply && !legalReply.isPass ? legalReply : null,
       ),
-    ]);
+    ];
+    // Replay only the latest player turn. Never append the hypothetical
+    // defense to the real history or move any pieces on the live board.
+    final retryFrames = frames.skip((history.length - 1) ~/ 2 * 2).toList();
+    if (showReply) {
+      final after = board.copy();
+      if (!legalReply.isPass) after.movePiece(legalReply.from, legalReply.to);
+      retryFrames.add(PuzzleReviewFrame(after, '응수 뒤의 판', reason));
+    }
+    return PuzzleExplanation._(reason, frames, retryFrames);
   }
 }
