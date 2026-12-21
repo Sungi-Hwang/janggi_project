@@ -3,6 +3,16 @@
 Flutter 기반 장기(한국 장기) 앱 프로젝트입니다.  
 실시간 AI 대국, 오프라인 2인 대국, 이어하기, 묘수풀이(기보 기반/사용자 생성) 기능을 제공합니다.
 
+## 차로 장군을 부르면 끝일까요?
+
+한의 차로 장군을 부르는 순간, 초는 다른 기물을 움직여 장군을 막을 수 있습니다. 먼저 한의 입장에서 **상대가 막아도 다음 수에 외통이 되는 첫 수**를 찾아보세요.
+
+**[설치 없이 3수 외통 풀기](https://janggi-hansu.hwangsun.chatgpt.site/?p=m3_12&src=github)** · [18초 영상에서 상대의 수 맞히기](https://janggi-hansu.hwangsun.chatgpt.site/video) · [Google Play에서 장기 한수 보기](https://play.google.com/store/apps/details?id=com.nightsynclabs.janggihansu&hl=ko)
+
+웹 체험에는 3수 문제 8개가 있습니다. 막혔다면 움직일 기물만 힌트로 보고, 다른 수를 뒀다면 상대가 어떻게 막는지 한 수씩 확인한 뒤 그 자리에서 다시 둘 수 있어요. [수업용 문제 링크 만들기](https://janggi-hansu.hwangsun.chatgpt.site/?p=m3_12&preview=1&studio=1)도 가능합니다.
+
+어떤 기물을 왜 움직여야 할지 헷갈렸나요? 문제 아래에서 의견을 고르거나 [공개 의견 글](https://github.com/Sungi-Hwang/janggi_project/issues/1)에 문제 번호와 막힌 지점을 남겨 주세요. 공개 댓글에는 연락처나 계정 정보를 적지 마세요.
+
 ## 앱 소개
 
 - 프로젝트명: `janggi_project`
