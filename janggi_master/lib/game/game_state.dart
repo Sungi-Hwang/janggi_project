@@ -395,6 +395,7 @@ class GameState extends ChangeNotifier {
   }
 
   void _showCheckEnteredNotification() {
+    if (_restoringPuzzle) return;
     _showCheckNotification = true;
     _soundManager.playCheck();
     Future.delayed(const Duration(milliseconds: 1500), () {
@@ -404,6 +405,7 @@ class GameState extends ChangeNotifier {
   }
 
   void _triggerEscapeCheckNotification() {
+    if (_restoringPuzzle) return;
     _showCheckNotification = false;
     _showEscapeCheckNotification = true;
     _soundManager.playEscapeCheck();
@@ -877,6 +879,30 @@ class GameState extends ChangeNotifier {
     }
   }
 
+  bool _restoringPuzzle = false;
+
+  /// Rebuild the same engine history, captures and check state as normal
+  /// play, without showing a saved move as a new hint or playing its sound.
+  Future<bool> restorePuzzlePrefix(List<Move> prefix) async {
+    if (_gameMode != GameMode.twoPlayer ||
+        _moveHistory.isNotEmpty ||
+        _isAnimating ||
+        _restoringPuzzle ||
+        prefix.length.isOdd) {
+      return false;
+    }
+    _restoringPuzzle = true;
+    try {
+      for (final move in prefix) {
+        if (_isGameOver || !canPlayMove(move)) return false;
+        await _applyResolvedMove(move);
+      }
+      return !_isGameOver;
+    } finally {
+      _restoringPuzzle = false;
+    }
+  }
+
   Future<void> _applyResolvedMove(Move move,
       {bool isPlayerMove = false}) async {
     final piece = _board.getPiece(move.from);
@@ -905,14 +931,14 @@ class GameState extends ChangeNotifier {
       engineUci: resolvedEngineUci,
     );
 
-    if (!move.isPass) {
+    if (!move.isPass && !_restoringPuzzle) {
       _isAnimating = true;
       _animatingPiece = piece;
       _animatingMove = recordedMove;
       notifyListeners();
       await Future.delayed(const Duration(milliseconds: 300));
-      _board.movePiece(move.from, move.to);
     }
+    if (!move.isPass) _board.movePiece(move.from, move.to);
 
     _moveHistory.add(recordedMove);
 
@@ -924,7 +950,7 @@ class GameState extends ChangeNotifier {
       }
       _halfMoveClock = 0;
       _positionHistory.clear();
-      _soundManager.playCapture();
+      if (!_restoringPuzzle) _soundManager.playCapture();
     } else if (move.isPass) {
       _halfMoveClock++;
     } else {
@@ -934,7 +960,7 @@ class GameState extends ChangeNotifier {
       } else {
         _halfMoveClock++;
       }
-      _soundManager.playMove();
+      if (!_restoringPuzzle) _soundManager.playMove();
     }
 
     if (captured != null && captured.type == PieceType.general) {
@@ -957,7 +983,7 @@ class GameState extends ChangeNotifier {
                 _gameOverReason!.startsWith('blue_wins')) ||
             (_aiColor == PieceColor.red &&
                 _gameOverReason!.startsWith('red_wins')));
-    if (_isGameOver) {
+    if (_isGameOver && !_restoringPuzzle) {
       if (_gameMode == GameMode.vsAI) {
         if (aiWon) {
           _soundManager.playDefeat();

@@ -13,6 +13,7 @@ import '../screens/game_screen.dart' show GameMode;
 import '../services/puzzle_alternatives.dart';
 import '../services/puzzle_explanation.dart';
 import '../services/puzzle_progress_service.dart';
+import '../services/puzzle_recall.dart';
 import '../services/puzzle_refutations.dart';
 import '../services/random_puzzle_service.dart';
 import '../utils/gib_parser.dart';
@@ -79,9 +80,14 @@ class PuzzleGameScreen extends StatefulWidget {
   const PuzzleGameScreen({
     super.key,
     required this.game,
-  });
+  }) : review = null;
+
+  PuzzleGameScreen.review(PuzzleRecall entry, {super.key})
+      : game = entry.game,
+        review = entry;
 
   final Map<String, dynamic> game;
+  final PuzzleRecall? review;
 
   @override
   State<PuzzleGameScreen> createState() => _PuzzleGameScreenState();
@@ -96,6 +102,9 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
   bool _isAutoPlaying = false;
   bool _showingResult = false;
   bool _attemptResultRecorded = false;
+  bool _cleanReview = true;
+  bool _restoreFailed = false;
+  int get _reviewBoundary => widget.review?.prefix.length ?? 0;
 
   List<String> _primaryMoves = <String>[];
   List<String>? _alternativeMoves;
@@ -241,6 +250,20 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
         _playerColor = toMove == 'red' ? PieceColor.red : PieceColor.blue;
 
         _gameState.setPositionFromFen(fen, _playerColor);
+        final prefix = widget.review?.prefix;
+        if (prefix != null && prefix.isNotEmpty) {
+          final moves =
+              prefix.map(_parseSolutionMove).whereType<Move>().toList();
+          if (moves.length != prefix.length ||
+              !(await _gameState.restorePuzzlePrefix(moves))) {
+            if (mounted) setState(() => _restoreFailed = true);
+            return;
+          }
+          if (!mounted) return;
+          _alternativeMoves = alternativeMateLine(
+              fen: fen, primary: _primaryMoves, opening: prefix.first);
+          _recomputeProgressFromHistory();
+        }
 
         setState(() {
           _isInitialized = true;
@@ -282,6 +305,7 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
       _playOpponentMoveIfNeeded();
     } catch (error) {
       debugPrint('Error initializing puzzle: $error');
+      if (mounted) setState(() => _restoreFailed = true);
     }
   }
 
@@ -365,6 +389,7 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
     if (!mounted || !withHint || !_canPlayerMove()) return;
     final hint = _expectedSolutionMoveForCurrentTurn();
     if (hint != null && _gameState.canPlayMove(hint)) {
+      _savePracticePosition(hint: true);
       _gameState.setManualHint(hint.from, hint.to);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -375,7 +400,7 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
 
   void _undoPuzzleTurn() {
     if (_isAutoPlaying || _showingResult || _gameState.isAnimating) return;
-    if (_gameState.moveHistory.isEmpty) return;
+    if (_gameState.moveHistory.length <= _reviewBoundary) return;
 
     if (_gameState.currentPlayer == _playerColor &&
         _gameState.moveHistory.isNotEmpty) {
@@ -523,6 +548,9 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
   }
 
   String get _objectiveInstruction {
+    if (widget.review != null) {
+      return '복습 · 막혔던 자리에서 남은 수를 두세요. 힌트 없이 풀어 보세요.';
+    }
     if (_alternativeMoves != null && _isFollowingSolutionLine) {
       return '다른 외통 첫 수를 찾았어요. 이어서 풀거나 대표 수순을 연습해 보세요.';
     }
@@ -544,7 +572,17 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
   }) async {
     if (!mounted || _showingResult) return;
     setState(() => _showingResult = true);
-    if (!dataError) _recordAttemptResult(solved: solved);
+    if (!dataError) {
+      if (!solved) _savePracticePosition(hint: false);
+      // A suffix is not a full solve. Review mode is deliberately isolated
+      // from official successes, streaks and randomized feed quotas.
+      if (widget.review == null) {
+        _recordAttemptResult(solved: solved);
+      } else if (solved && _cleanReview) {
+        _cleanReview = false;
+        unawaited(_persist(widget.review!.advance()));
+      }
+    }
 
     final state = _gameState;
     Move? reply;
@@ -582,6 +620,7 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
         explanation: explanation,
         solved: solved,
         generated: generated,
+        reviewing: widget.review != null,
         dataError: dataError,
         flipBoard: _playerColor == PieceColor.red,
         boardSkin: settings.boardSkin,
@@ -692,6 +731,60 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
     );
   }
 
+  Future<void> _persist(Future<bool> operation) async {
+    try {
+      await operation;
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('복습 일정을 기기에 저장하지 못했어요.')),
+        );
+      }
+    }
+  }
+
+  void _savePracticePosition({required bool hint}) {
+    _cleanReview = false;
+    if (_isMaterialGainPuzzle || _solutionStartIndex != 0) return;
+    final history = _gameState.moveHistory;
+    // If an earlier move already departed from the verified line, restart
+    // there rather than from an arbitrary engine reply to that move.
+    final maxLength = hint ? history.length : history.length - 1;
+    if (maxLength < 0) return;
+    final matched = _solutionIndex.clamp(0, maxLength);
+    final prefix = history
+        .take(matched - matched % 2)
+        .map((move) => move.toUCI())
+        .toList();
+    unawaited(_persist(PuzzleRecall.remember(widget.game, prefix, hint: hint)));
+  }
+
+  Future<void> _pieceOnly() async {
+    final move = _expectedSolutionMoveForCurrentTurn();
+    if (!_canPlayerMove() || move == null || !_gameState.canPlayMove(move)) {
+      return;
+    }
+    final piece = _gameState.board.getPiece(move.from);
+    if (piece == null) return;
+    _savePracticePosition(hint: true);
+    if (_gameState.showHint) _gameState.hideHint();
+    if (_gameState.selectedPosition != move.from) {
+      await _gameState.onSquareTapped(move.from);
+    }
+    if (!mounted) return;
+    final name =
+        piece.type == PieceType.soldier && piece.color == PieceColor.red
+            ? '병'
+            : PuzzleObjective.pieceTypeLabel(piece.type);
+    final square =
+        '${String.fromCharCode(65 + move.from.file)}${move.from.rank + 1}';
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text('$square의 $name 선택 · 표시된 칸 중 어디로 갈까요?')));
+  }
+
   Future<void> _toggleHint() async {
     if (_gameState.showHint) {
       _gameState.hideHint();
@@ -701,6 +794,7 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
 
     final move = _expectedSolutionMoveForCurrentTurn();
     if (move != null) {
+      _savePracticePosition(hint: true);
       _gameState.setManualHint(move.from, move.to);
       return;
     }
@@ -710,6 +804,14 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_restoreFailed) {
+      return Scaffold(
+          body: Center(
+              child: TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('이 위치를 복원할 수 없어요. 돌아가기'),
+      )));
+    }
     return ChangeNotifierProvider<GameState>.value(
       value: _gameState,
       child: Scaffold(
@@ -900,22 +1002,38 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
                                 children: [
                                   _buildGameButton(
                                     icon: Icons.refresh,
-                                    label: _alternativeMoves == null
-                                        ? '다시 시작'
-                                        : '대표 수순',
+                                    label: widget.review != null
+                                        ? '복습 초기화'
+                                        : _alternativeMoves == null
+                                            ? '다시 시작'
+                                            : '대표 수순',
                                     color: Colors.white,
                                     onPressed: _canPlayerMove() &&
                                             !gameState.isAnimating
                                         ? () => _resetPuzzle(
-                                            withHint: _alternativeMoves != null)
+                                            withHint: widget.review == null &&
+                                                _alternativeMoves != null)
+                                        : null,
+                                  ),
+                                  _buildGameButton(
+                                    icon: Icons.touch_app_outlined,
+                                    label: '기물만',
+                                    color: Colors.amber,
+                                    onPressed: _canPlayerMove() &&
+                                            !gameState.isAnimating &&
+                                            _expectedSolutionMoveForCurrentTurn() !=
+                                                null
+                                        ? _pieceOnly
                                         : null,
                                   ),
                                   _buildGameButton(
                                     icon: Icons.lightbulb,
                                     label: '힌트',
                                     color: Colors.amber,
-                                    onPressed:
-                                        _canPlayerMove() ? _toggleHint : null,
+                                    onPressed: _canPlayerMove() &&
+                                            !gameState.isAnimating
+                                        ? _toggleHint
+                                        : null,
                                   ),
                                   _buildGameButton(
                                     icon: Icons.undo,
@@ -923,7 +1041,8 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
                                     color: Colors.blueAccent,
                                     onPressed: _canPlayerMove() &&
                                             !gameState.isAnimating &&
-                                            gameState.moveHistory.isNotEmpty
+                                            gameState.moveHistory.length >
+                                                _reviewBoundary
                                         ? _undoPuzzleTurn
                                         : null,
                                   ),
@@ -955,23 +1074,22 @@ class _PuzzleGameScreenState extends State<PuzzleGameScreen> {
     required Color color,
     VoidCallback? onPressed,
   }) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        IconButton(
-          icon: Icon(icon),
-          color: onPressed != null ? color : Colors.grey,
-          iconSize: 32,
-          onPressed: onPressed,
+    return Expanded(
+      child: TextButton(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          foregroundColor: color,
+          disabledForegroundColor: Colors.grey,
+          padding: const EdgeInsets.symmetric(vertical: 6),
         ),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            color: onPressed != null ? color : Colors.grey,
-          ),
-        ),
-      ],
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 30),
+          const SizedBox(height: 3),
+          Text(label,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 12)),
+        ]),
+      ),
     );
   }
 }
@@ -983,6 +1101,7 @@ class _PuzzleResultDialog extends StatefulWidget {
     required this.explanation,
     required this.solved,
     required this.generated,
+    required this.reviewing,
     required this.dataError,
     required this.flipBoard,
     required this.boardSkin,
@@ -992,6 +1111,7 @@ class _PuzzleResultDialog extends StatefulWidget {
   final PuzzleExplanation explanation;
   final bool solved;
   final bool generated;
+  final bool reviewing;
   final bool dataError;
   final bool flipBoard;
   final String boardSkin;
@@ -1016,7 +1136,7 @@ class _PuzzleResultDialogState extends State<_PuzzleResultDialog> {
     final title = widget.dataError
         ? '문제 확인이 필요해요'
         : widget.solved
-            ? '퍼즐 완료'
+            ? (widget.reviewing ? '복습 완료' : '퍼즐 완료')
             : '다시 도전해 보세요';
     final skip = widget.generated && (widget.solved || widget.dataError);
     void finish(_PuzzleAction action) => Navigator.pop(context, action);
@@ -1104,6 +1224,8 @@ class _PuzzleResultDialogState extends State<_PuzzleResultDialog> {
                   ],
                   Text(widget.explanation.reason,
                       style: const TextStyle(height: 1.5)),
+                  if (widget.reviewing)
+                    const Text('복습 결과는 기존 문제 풀이 기록과 따로 관리해요.'),
                   if (widget.dataError) const Text('이번 시도는 오답으로 기록하지 않았어요.'),
                   if (last > 0)
                     OutlinedButton.icon(
@@ -1132,16 +1254,19 @@ class _PuzzleResultDialogState extends State<_PuzzleResultDialog> {
                     else ...[
                       TextButton(
                         onPressed: () => finish(
-                          widget.generated
+                          widget.generated || widget.reviewing
                               ? _PuzzleAction.home
                               : _PuzzleAction.leave,
                         ),
-                        child: Text(widget.generated ? '메인 메뉴' : '목록으로'),
+                        child: Text(widget.generated || widget.reviewing
+                            ? '메인 메뉴'
+                            : '목록으로'),
                       ),
                       if (!widget.solved && !widget.dataError)
                         TextButton(
                           onPressed: () => finish(_PuzzleAction.hint),
-                          child: const Text('첫 수 힌트로 재도전'),
+                          child: Text(
+                              widget.reviewing ? '복습 힌트로 재도전' : '첫 수 힌트로 재도전'),
                         ),
                       FilledButton(
                         onPressed: () => finish(

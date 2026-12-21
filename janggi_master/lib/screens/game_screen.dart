@@ -11,7 +11,9 @@ import '../models/rule_mode.dart';
 import '../providers/monetization_provider.dart';
 import '../providers/settings_provider.dart';
 import '../screens/settings_screen.dart';
+import '../services/game_review.dart';
 import '../stockfish_ffi.dart';
+import '../widgets/game_review_screen.dart';
 import '../widgets/ad_banner_slot.dart';
 import '../widgets/captured_pieces_panel.dart';
 import '../widgets/evaluation_bar.dart';
@@ -160,6 +162,26 @@ class _GameScreenState extends State<GameScreen> {
                   widget.gameMode == GameMode.twoPlayer;
               final setupMode = supportsSetup && !_setupCompleted;
 
+              void openReview() {
+                final record = GameReview(
+                  gameState.board,
+                  gameState.moveHistory,
+                  player: widget.gameMode == GameMode.twoPlayer
+                      ? null
+                      : aiIsRed
+                          ? PieceColor.blue
+                          : PieceColor.red,
+                );
+                Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => GameReviewScreen(
+                    review: record,
+                    flip: !aiIsRed,
+                    boardSkin: settings.boardSkin,
+                    pieceSkin: settings.pieceSkin,
+                  ),
+                ));
+              }
+
               final aiCaptured =
                   aiIsRed ? gameState.capturedByRed : gameState.capturedByBlue;
               final playerCaptured =
@@ -187,10 +209,14 @@ class _GameScreenState extends State<GameScreen> {
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
                                 children: [
-                                  Text(
-                                    gameState.statusMessage,
-                                    style: const TextStyle(
-                                        fontWeight: FontWeight.bold),
+                                  Expanded(
+                                    child: Text(
+                                      gameState.statusMessage,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.bold),
+                                    ),
                                   ),
                                   if (gameState.isEngineThinking)
                                     const SizedBox(
@@ -198,6 +224,16 @@ class _GameScreenState extends State<GameScreen> {
                                       height: 14,
                                       child: CircularProgressIndicator(
                                           strokeWidth: 2),
+                                    )
+                                  else
+                                    TextButton.icon(
+                                      onPressed:
+                                          gameState.moveHistory.isEmpty ||
+                                                  gameState.isAnimating
+                                              ? null
+                                              : openReview,
+                                      icon: const Icon(Icons.history, size: 18),
+                                      label: const Text('복기'),
                                     ),
                                 ],
                               ),
@@ -415,6 +451,8 @@ class _GameScreenState extends State<GameScreen> {
                     GameNotificationOverlay(
                       type: _getGameOverNotificationType(
                           gameState.gameOverReason),
+                      onReview:
+                          gameState.moveHistory.isEmpty ? null : openReview,
                       onMainMenu: () {
                         unawaited(_runGameOverAction(() {
                           Navigator.of(context).pop();

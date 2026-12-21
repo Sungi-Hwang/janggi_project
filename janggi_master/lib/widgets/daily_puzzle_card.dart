@@ -7,6 +7,8 @@ import '../models/puzzle_practice.dart';
 import '../screens/puzzle_game_screen.dart';
 import '../services/daily_puzzle.dart';
 import '../services/puzzle_progress_service.dart';
+import '../services/puzzle_recall.dart';
+import 'puzzle_recall_panel.dart';
 
 class DailyPuzzleCard extends StatefulWidget {
   const DailyPuzzleCard({super.key});
@@ -20,6 +22,7 @@ class _DailyPuzzleCardState extends State<DailyPuzzleCard>
   static const _gold = Color(0xffffd37c);
   late Future<List<Map<String, dynamic>>> _catalog;
   late Future<PuzzlePractice> _practice;
+  late Future<List<PuzzleRecall>> _reviews;
   Timer? _midnight;
 
   @override
@@ -27,6 +30,8 @@ class _DailyPuzzleCardState extends State<DailyPuzzleCard>
     super.initState();
     _catalog = DailyPuzzle.loadCatalog();
     _practice = PuzzleProgressService.loadPractice();
+    _reviews = PuzzleRecall.load();
+    PuzzleRecall.changes.addListener(_refresh);
     WidgetsBinding.instance.addObserver(this);
     PuzzleProgressService.changes.addListener(_refresh);
     _scheduleRefresh();
@@ -43,6 +48,7 @@ class _DailyPuzzleCardState extends State<DailyPuzzleCard>
     _scheduleRefresh();
     setState(() {
       _practice = PuzzleProgressService.loadPractice();
+      _reviews = PuzzleRecall.load();
     });
   }
 
@@ -56,6 +62,7 @@ class _DailyPuzzleCardState extends State<DailyPuzzleCard>
     _midnight?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     PuzzleProgressService.changes.removeListener(_refresh);
+    PuzzleRecall.changes.removeListener(_refresh);
     super.dispose();
   }
 
@@ -198,6 +205,13 @@ class _DailyPuzzleCardState extends State<DailyPuzzleCard>
             ),
           ),
         ],
+        FutureBuilder<List<PuzzleRecall>>(
+          future: _reviews,
+          builder: (context, state) => PuzzleRecallPanel(
+            today: today,
+            items: state.data ?? const [],
+          ),
+        ),
       ],
     );
   }
